@@ -1,0 +1,49 @@
+# MediaMTX configuration for VehicleAnalytics
+# Exposes RTSP (:8554), HLS (:8888), WebRTC/WHEP (:8889), and Control API (:9997).
+
+logLevel: info
+logDestinations: [stdout]
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 512
+
+# Control API used by backend /api/stream-info to inspect active paths
+api: yes
+apiAddress: :9997
+
+# Disable unused MoQ server so auto.key / auto.crt are not generated in repo root
+moq: no
+
+# RTSP server (FFmpeg input on /vehicle, DeepStream/CV annotated output on /annotated)
+rtsp: yes
+rtspTransports: [tcp, udp]
+rtspAddress: :8554
+
+# Low-Latency HLS fallback for browsers where WebRTC UDP/ICE is blocked
+hls: yes
+hlsAddress: :8888
+hlsAllowOrigins: ["*"]
+hlsAlwaysRemux: yes
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+
+# WebRTC (WHEP) primary low-latency stream for the React dashboard
+webrtc: yes
+webrtcAddress: :8889
+webrtcAllowOrigins: ["*"]
+webrtcLocalUDPAddress: :8189
+webrtcIPsFromInterfaces: yes
+# Include localhost and container hostnames when Docker bridges hide host IPs
+webrtcAdditionalHosts: [localhost, 127.0.0.1]
+
+paths:
+  vehicle:
+    source: publisher
+    overridePublisher: yes
+
+  annotated:
+    source: publisher
+    overridePublisher: yes

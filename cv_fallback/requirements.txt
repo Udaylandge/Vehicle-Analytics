@@ -1,0 +1,6 @@
+ultralytics==8.4.225
+opencv-python==5.1.0.95
+numpy==2.4.6
+lap==0.5.14
+requests==2.34.2
+python-dotenv==1.2.4
