@@ -1,0 +1,12 @@
+black
+blue
+brown
+other
+green
+gray
+other
+orange
+red
+silver
+white
+yellow

@@ -1,0 +1,26 @@
+# Secondary attribute classifier: DeepStream Secondary_CarColor (ResNet-18 Caffe)
+# Runs only on vehicles (class IDs 0 and 1) emitted by primary gie-unique-id=1.
+
+[property]
+gpu-id=0
+net-scale-factor=1
+model-file=/app/deepstream/models/secondary_carcolor/resnet18.caffemodel
+proto-file=/app/deepstream/models/secondary_carcolor/resnet18.prototxt
+mean-file=/app/deepstream/models/secondary_carcolor/mean.ppm
+model-engine-file=/app/deepstream/models/secondary_carcolor/resnet18.caffemodel_b16_gpu0_fp16.engine
+labelfile-path=/app/deepstream/config/labels_color.txt
+batch-size=16
+# BGR input expected by Caffe ResNet-18 classifier
+model-color-format=1
+# 2=FP16 for portable TensorRT builds across dGPUs
+network-mode=2
+is-classifier=1
+process-mode=2
+gie-unique-id=2
+operate-on-gie-id=1
+operate-on-class-ids=0;1
+classifier-async-mode=1
+classifier-threshold=0.45
+input-object-min-width=40
+input-object-min-height=40
+output-blob-names=predictions/Softmax
