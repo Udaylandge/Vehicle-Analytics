@@ -15,6 +15,9 @@ class-id=0;1
 # Extended=0 triggers crossing on bbox bottom-center intersection
 extended=0
 mode=loose
-# Horizontal counting line at y=396 (55% of 720p height), matching LINE_Y_RATIO=0.55
+# Horizontal counting line at y=396 (55% of 720p height), matching LINE_Y_RATIO=0.55.
+# Sign convention (consistent with cv_fallback/crossing.py):
+#   in  = top-to-bottom (y=320 -> y=470, increasing Y)
+#   out = bottom-to-top (y=470 -> y=320, decreasing Y)
 line-crossing-in=640;320;640;470;0;396;1280;396
 line-crossing-out=640;470;640;320;0;396;1280;396

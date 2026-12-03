@@ -4,6 +4,7 @@ Kept free of GStreamer/pyds imports so both DeepStream and the CPU fallback
 share identical payload formatting and can be unit-tested without a GPU.
 """
 
+import base64
 from collections import OrderedDict
 from datetime import datetime, timezone
 import logging
@@ -13,6 +14,11 @@ import time
 from typing import Any, Iterable
 
 import requests
+
+try:
+    import cv2
+except ImportError:  # pragma: no cover - cv2 optional inside minimal unit-test envs
+    cv2 = None
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +97,37 @@ class BoundedTrackCache:
         return len(self._seen)
 
 
+def encode_rgba_crop_b64(
+    frame_rgba: Any,
+    bbox: tuple[int, int, int, int],
+    *,
+    max_dim: int = 240,
+    jpeg_quality: int = 80,
+) -> str | None:
+    """Crop an RGBA DeepStream frame buffer and return a resized base64 JPEG."""
+    if cv2 is None or frame_rgba is None or getattr(frame_rgba, "size", 0) == 0:
+        return None
+    fh, fw = frame_rgba.shape[:2]
+    x1, y1, x2, y2 = [int(v) for v in bbox]
+    bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+    cx1 = max(0, x1 - int(bw * 0.1))
+    cy1 = max(0, y1 - int(bh * 0.1))
+    cx2 = min(fw, x2 + int(bw * 0.1))
+    cy2 = min(fh, y2 + int(bh * 0.1))
+    if cx2 <= cx1 or cy2 <= cy1:
+        return None
+
+    crop = cv2.cvtColor(frame_rgba[cy1:cy2, cx1:cx2], cv2.COLOR_RGBA2BGR)
+    ch, cw = crop.shape[:2]
+    scale = min(1.0, float(max_dim) / float(max(cw, ch)))
+    if scale < 1.0:
+        crop = cv2.resize(crop, (max(1, int(cw * scale)), max(1, int(ch * scale))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
+    if not ok:
+        return None
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
 def build_crossing_payload(
     *,
     camera_id: str,
@@ -100,6 +137,8 @@ def build_crossing_payload(
     direction: str,
     confidence: float | None = None,
     event_time: datetime | None = None,
+    snapshot_b64: str | None = None,
+    speed_kmh: float | None = None,
 ) -> dict[str, Any]:
     """Build the canonical line-crossing event payload expected by POST /api/events."""
     ts = event_time or datetime.now(timezone.utc)
@@ -112,7 +151,7 @@ def build_crossing_payload(
     if confidence is not None and 0.0 <= float(confidence) <= 1.0:
         conf_val = round(float(confidence), 4)
 
-    return {
+    payload: dict[str, Any] = {
         "camera_id": camera_id,
         "track_id": int(track_id),
         "vehicle_type": vehicle_type.strip().lower(),
@@ -122,6 +161,11 @@ def build_crossing_payload(
         "confidence": conf_val,
         "event_time": ts.isoformat().replace("+00:00", "Z"),
     }
+    if snapshot_b64:
+        payload["snapshot_b64"] = snapshot_b64
+    if speed_kmh is not None:
+        payload["speed_kmh"] = round(float(speed_kmh), 1)
+    return payload
 
 
 class EventSenderWorker:
@@ -221,3 +265,58 @@ class EventSenderWorker:
             for item in batch:
                 self._post_with_retry(item)
                 self.queue.task_done()
+
+
+class DetectorHeartbeatWorker:
+    """Periodically post detector FPS and queue depth to /api/health/detector."""
+
+    def __init__(
+        self,
+        health_url: str,
+        camera_id: str,
+        *,
+        pipeline_mode: str = "deepstream",
+        interval_sec: float = 5.0,
+        session: requests.Session | None = None,
+    ):
+        self.health_url = health_url
+        self.camera_id = camera_id
+        self.pipeline_mode = pipeline_mode
+        self.interval_sec = interval_sec
+        self._session = session or requests.Session()
+        self.fps = 0.0
+        self.queue_depth = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="ds-heartbeat", daemon=True)
+
+    def start(self) -> None:
+        if not self._thread.is_alive():
+            self._thread.start()
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        self._session.close()
+
+    def send_once(self) -> bool:
+        try:
+            resp = self._session.post(
+                self.health_url,
+                json={
+                    "camera_id": self.camera_id,
+                    "pipeline_mode": self.pipeline_mode,
+                    "fps": round(self.fps, 2),
+                    "queue_depth": int(self.queue_depth),
+                    "status": "running",
+                },
+                timeout=1.5,
+            )
+            return 200 <= resp.status_code < 300
+        except requests.RequestException:
+            return False
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self.send_once()
+            self._stop.wait(self.interval_sec)

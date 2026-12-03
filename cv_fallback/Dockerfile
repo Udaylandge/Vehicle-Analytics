@@ -17,4 +17,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY crossing.py detect_vehicles.py ./
 
-CMD ["python", "detect_vehicles.py"]
+CMD ["python", "detect_vehicles.py", "--no-display"]

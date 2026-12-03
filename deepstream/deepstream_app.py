@@ -18,8 +18,10 @@ import pyds  # noqa: E402
 
 from event_pipeline import (  # noqa: E402
     BoundedTrackCache,
+    DetectorHeartbeatWorker,
     EventSenderWorker,
     build_crossing_payload,
+    encode_rgba_crop_b64,
     parse_lc_direction,
 )
 
@@ -35,9 +37,16 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_DIR = BASE_DIR / "config"
 
 RTSP_URL = os.getenv("RTSP_URL", "rtsp://mediamtx:8554/vehicle")
-RTSP_OUTPUT_URL = os.getenv("RTSP_OUTPUT_URL", "rtsp://mediamtx:8554/annotated")
+RTSP_OUTPUT_URL = (
+    os.getenv("ANNOTATED_RTSP_URL")
+    or os.getenv("RTSP_OUTPUT_URL", "rtsp://mediamtx:8554/annotated")
+)
 PUSH_ANNOTATED_RTSP = os.getenv("PUSH_ANNOTATED_RTSP", "true").lower() == "true"
 BACKEND_API_URL = os.getenv("BACKEND_API_URL", "http://backend:8000/api/events")
+BACKEND_HEALTH_URL = os.getenv(
+    "BACKEND_HEALTH_URL",
+    BACKEND_API_URL.replace("/api/events", "/api/health/detector"),
+)
 CAMERA_ID = os.getenv("CAMERA_ID", "cam_1")
 MUX_WIDTH = int(os.getenv("MUX_WIDTH", "1280"))
 MUX_HEIGHT = int(os.getenv("MUX_HEIGHT", "720"))
@@ -54,6 +63,9 @@ class DeepStreamAnalyticsApp:
     def __init__(self):
         self.seen_tracks = BoundedTrackCache(max_size=50000)
         self.sender = EventSenderWorker(BACKEND_API_URL)
+        self.heartbeat = DetectorHeartbeatWorker(BACKEND_HEALTH_URL, CAMERA_ID)
+        self._frame_count = 0
+        self._fps_t0 = None
         self.loop = None
         self.pipeline = None
 
@@ -89,6 +101,19 @@ class DeepStreamAnalyticsApp:
                 frame_meta = pyds.NvDsFrameMeta.cast(l_frame.data)
             except StopIteration:
                 break
+
+            import time as _time
+            self._frame_count += 1
+            now_m = _time.monotonic()
+            if self._fps_t0 is None:
+                self._fps_t0 = now_m
+            elif now_m - self._fps_t0 >= 1.0:
+                self.heartbeat.fps = self._frame_count / (now_m - self._fps_t0)
+                self.heartbeat.queue_depth = self.sender.queue.qsize()
+                self._frame_count = 0
+                self._fps_t0 = now_m
+
+            frame_rgba = None
 
             l_obj = frame_meta.obj_meta_list
             while l_obj is not None:
@@ -128,6 +153,15 @@ class DeepStreamAnalyticsApp:
                                 analytics_meta.lcStatus,
                                 getattr(analytics_meta, "dirStatus", None),
                             )
+                            if frame_rgba is None:
+                                try:
+                                    frame_rgba = pyds.get_nvds_buf_surface(hash(gst_buffer), frame_meta.batch_id)
+                                except Exception:
+                                    frame_rgba = None
+                            snap_b64 = encode_rgba_crop_b64(
+                                frame_rgba,
+                                (int(rect.left), int(rect.top), int(rect.left + rect.width), int(rect.top + rect.height)),
+                            )
                             payload = build_crossing_payload(
                                 camera_id=CAMERA_ID,
                                 track_id=track_id,
@@ -135,6 +169,7 @@ class DeepStreamAnalyticsApp:
                                 color=raw_color,
                                 direction=direction,
                                 confidence=float(obj_meta.confidence),
+                                snapshot_b64=snap_b64,
                             )
                             logger.info("line_cross track_id=%s type=%s color=%s dir=%s",
                                         track_id, vehicle_type, payload["color"], direction)
@@ -242,6 +277,9 @@ class DeepStreamAnalyticsApp:
             encoder.set_property("bitrate", OUTPUT_BITRATE)
             encoder.set_property("insert-sps-pps", True)
             encoder.set_property("iframeinterval", 30)
+            # Disable B-frames so WebRTC/WHEP browsers can decode without frame reordering
+            if encoder.find_property("num-B-Frames") is not None:
+                encoder.set_property("num-B-Frames", 0)
 
             h264parse = self._make("h264parse", "h264-parser")
             rtppay = self._make("rtph264pay", "rtp-payloader")
@@ -271,6 +309,7 @@ class DeepStreamAnalyticsApp:
     def run(self) -> int:
         Gst.init(None)
         self.sender.start()
+        self.heartbeat.start()
         self.pipeline = self.build_pipeline()
         self.loop = GLib.MainLoop()
 
@@ -297,6 +336,7 @@ class DeepStreamAnalyticsApp:
             self.loop.run()
         finally:
             self.pipeline.set_state(Gst.State.NULL)
+            self.heartbeat.stop()
             self.sender.stop()
         return 0
 
