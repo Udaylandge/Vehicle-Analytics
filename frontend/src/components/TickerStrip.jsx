@@ -1,5 +1,5 @@
 import { getColorHex } from "../utils/colors";
-import { formatTimeShort } from "../utils/formatters";
+import { formatRelativeTime, formatTimeShort, formatUtcTooltip } from "../utils/formatters";
 
 export default function TickerStrip({ events }) {
   const items = (events || []).slice(0, 12);
@@ -15,7 +15,7 @@ export default function TickerStrip({ events }) {
         ) : (
           <div className="ticker-track">
             {items.map((ev) => (
-              <span key={ev.id} className="ticker-item">
+              <span key={ev.id} className="ticker-item" title={formatUtcTooltip(ev.event_time)}>
                 <span
                   className="ticker-swatch"
                   style={{ backgroundColor: getColorHex(ev.color) }}
@@ -27,7 +27,9 @@ export default function TickerStrip({ events }) {
                 <span className={`ticker-dir dir-${ev.direction}`}>
                   {ev.direction === "in" ? "IN" : ev.direction === "out" ? "OUT" : "UNK"}
                 </span>
-                <span className="muted mono">{formatTimeShort(ev.event_time)}</span>
+                <span className="muted mono">
+                  {formatTimeShort(ev.event_time)} ({formatRelativeTime(ev.event_time)})
+                </span>
               </span>
             ))}
           </div>

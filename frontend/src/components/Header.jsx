@@ -1,57 +1,131 @@
-import { formatTimeShort } from "../utils/formatters";
+import { formatTimeShort, formatUtcTooltip } from "../utils/formatters";
 
 export default function Header({
+  cameras,
   cameraId,
+  onCameraChange,
   transport,
   lastSynced,
   theme,
   onToggleTheme,
   onRefresh,
+  onToggleKiosk,
+  onShowHelp,
+  onDownloadReport,
+  onSeedDemo,
+  seedingDemo,
+  activeAlertsCount,
+  onToggleSidebar,
+  sidebarCollapsed,
 }) {
   const statusLabel =
     transport === "sse"
-      ? "SSE LIVE"
+      ? "LIVE (SSE)"
       : transport === "polling"
         ? "POLLING"
         : transport === "offline"
           ? "OFFLINE"
           : "LINKING";
 
+  const statusTooltip =
+    transport === "sse"
+      ? "Server-Sent Events (/api/stream/events) connected for real-time push updates"
+      : transport === "polling"
+        ? "HTTP polling fallback every 3s because SSE stream is unavailable or reconnecting"
+        : transport === "offline"
+          ? "Backend API is unreachable"
+          : "Establishing live telemetry channel";
+
+  const camList = cameras && cameras.length > 0 ? cameras : [{ camera_id: cameraId || "cam_1", name: "Sector-01" }];
+
   return (
     <header className="control-header">
-      <div className="brand-block">
-        <div className="brand-kicker">
-          <span className="kicker-tag">ELANSOL // SECTOR-01</span>
-          <span className="kicker-cam">CAM: {cameraId || "cam_1"}</span>
+      <div className="header-left">
+        <button
+          type="button"
+          className="mini-btn rail-toggle-btn"
+          onClick={onToggleSidebar}
+          aria-label="Toggle navigation rail"
+          title={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}
+        >
+          {sidebarCollapsed ? "MENU" : "HIDE"}
+        </button>
+
+        <div className="brand-block">
+          <div className="brand-kicker">
+            <span className="kicker-tag">ELANSOL // CTRL</span>
+            <label className="cam-select-wrap">
+              <span className="sr-only">Camera</span>
+              <select
+                className="cam-select mono"
+                value={cameraId}
+                onChange={(e) => onCameraChange(e.target.value)}
+                aria-label="Select camera feed"
+              >
+                {camList.map((cam) => (
+                  <option key={cam.camera_id} value={cam.camera_id}>
+                    {cam.camera_id} - {cam.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <h1>Vehicle Analytics Control Room</h1>
         </div>
-        <h1>Vehicle Analytics Control Room</h1>
       </div>
 
       <div className="header-controls">
-        <div className="sync-readout" aria-live="polite">
+        <div className="sync-readout" aria-live="polite" title={formatUtcTooltip(lastSynced)}>
           <span className="sync-label">SYNC</span>
           <span className="sync-value">{formatTimeShort(lastSynced)}</span>
         </div>
 
-        <span className={`status-pill status-${transport}`}>
+        <span className={`status-pill status-${transport}`} title={statusTooltip}>
           <span className="status-led" aria-hidden="true" />
           {statusLabel}
         </span>
+
+        {activeAlertsCount > 0 && (
+          <span className="alert-count-pill mono" title="Active system or traffic alerts">
+            {activeAlertsCount} ALERT{activeAlertsCount > 1 ? "S" : ""}
+          </span>
+        )}
+
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onSeedDemo}
+          disabled={seedingDemo}
+          title="Seed synthetic 24h demo history"
+        >
+          {seedingDemo ? "SEEDING..." : "DEMO SEED"}
+        </button>
+
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onDownloadReport}
+          title="Download HTML/PDF summary report"
+        >
+          REPORT
+        </button>
+
+        <button
+          type="button"
+          className="ctrl-btn"
+          onClick={onToggleKiosk}
+          title="Toggle TV / Kiosk mode (K)"
+        >
+          KIOSK
+        </button>
 
         <button
           type="button"
           className="ctrl-btn"
           onClick={onRefresh}
           aria-label="Refresh analytics data"
+          title="Refresh data (R)"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path
-              d="M14 8a6 6 0 1 1-1.76-4.24M14 2v3.5h-3.5"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="square"
-            />
-          </svg>
           SYNC
         </button>
 
@@ -61,20 +135,19 @@ export default function Header({
           onClick={onToggleTheme}
           aria-pressed={theme === "night"}
           aria-label="Toggle night shift theme"
+          title="Toggle theme (T)"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            {theme === "night" ? (
-              <circle cx="8" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.8" />
-            ) : (
-              <path
-                d="M12.5 9.8A5.2 5.2 0 0 1 6.2 3.5a5.2 5.2 0 1 0 6.3 6.3Z"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinejoin="round"
-              />
-            )}
-          </svg>
-          {theme === "night" ? "DAY SHIFT" : "NIGHT SHIFT"}
+          {theme === "night" ? "DAY" : "NIGHT"}
+        </button>
+
+        <button
+          type="button"
+          className="mini-btn"
+          onClick={onShowHelp}
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >
+          ?
         </button>
       </div>
     </header>
