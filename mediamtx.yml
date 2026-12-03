@@ -35,8 +35,9 @@ webrtc: yes
 webrtcAddress: :8889
 webrtcAllowOrigins: ["*"]
 webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
 webrtcIPsFromInterfaces: yes
-# Include localhost and container hostnames when Docker bridges hide host IPs
+# Include localhost and loopback when Docker bridges hide host IPs; add LAN IP via MTX_WEBRTCADDITIONALHOSTS if needed
 webrtcAdditionalHosts: [localhost, 127.0.0.1]
 
 paths:

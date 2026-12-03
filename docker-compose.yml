@@ -26,6 +26,7 @@ services:
       - "${HLS_PORT:-8888}:8888"
       - "${WEBRTC_PORT:-8889}:8889"
       - "8189:8189/udp"
+      - "8189:8189/tcp"
       - "9997:9997"
     volumes:
       - ./mediamtx.yml:/mediamtx.yml:ro
@@ -69,8 +70,13 @@ services:
       WEBRTC_PORT: ${WEBRTC_PORT:-8889}
       HLS_PORT: ${HLS_PORT:-8888}
       CAMERA_ID: ${CAMERA_ID:-cam_1}
+      MEDIA_DIR: /app/media
+      COUNTING_LINE_CONFIG: /app/config/counting_line.json
     ports:
       - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - media_data:/app/media
+      - ./config:/app/config
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,12 +110,17 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
       RTSP_URL: rtsp://mediamtx:8554/${RTSP_INPUT_PATH:-vehicle}
       RTSP_OUTPUT_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
+      ANNOTATED_RTSP_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
       PUSH_ANNOTATED_RTSP: ${PUSH_ANNOTATED_RTSP:-true}
       BACKEND_API_URL: http://backend:8000/api/events
       CAMERA_ID: ${CAMERA_ID:-cam_1}
+      MEDIA_DIR: /app/media
+      COUNTING_LINE_CONFIG: /app/config/counting_line.json
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - ./deepstream/models:/app/deepstream/models
+      - media_data:/app/media
+      - ./config:/app/config:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -125,6 +136,7 @@ services:
     environment:
       RTSP_URL: rtsp://mediamtx:8554/${RTSP_INPUT_PATH:-vehicle}
       RTSP_OUTPUT_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
+      ANNOTATED_RTSP_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
       PUSH_ANNOTATED_RTSP: "true"
       BACKEND_API_URL: http://backend:8000/api/events
       CAMERA_ID: ${CAMERA_ID:-cam_1}
@@ -132,8 +144,12 @@ services:
       CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.25}
       MODEL_PATH: /models/yolov8n.pt
       CV_DEVICE: cpu
+      MEDIA_DIR: /app/media
+      COUNTING_LINE_CONFIG: /app/config/counting_line.json
     volumes:
       - ./${MODEL_PATH:-yolov8n.pt}:/models/yolov8n.pt:ro
+      - media_data:/app/media
+      - ./config:/app/config:ro
     depends_on:
       backend:
         condition: service_healthy
@@ -143,3 +159,4 @@ services:
 
 volumes:
   pg_data:
+  media_data:

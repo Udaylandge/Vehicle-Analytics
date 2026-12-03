@@ -1,4 +1,4 @@
-"""Seed realistic crossing events against the running backend for demos/UI checks."""
+"""Seed realistic 24-hour crossing events against the running backend for demos/UI checks."""
 
 from datetime import datetime, timedelta, timezone
 import os
@@ -10,17 +10,21 @@ API_URL = os.getenv("BACKEND_API_URL", "http://127.0.0.1:8000/api/events")
 CAMERA_ID = os.getenv("CAMERA_ID", "cam_1")
 
 COLORS = ["white", "silver", "black", "gray", "blue", "red", "green", "yellow", "orange", "brown"]
-TYPES = ["car", "car", "car", "truck", "bus", "motorcycle"]
+TYPES = ["car", "car", "car", "car", "truck", "bus", "motorcycle", "van"]
 DIRECTIONS = ["in", "in", "out"]
 
 
 def main() -> int:
     now = datetime.now(timezone.utc)
-    base_track = int(now.timestamp()) % 100000
+    base_track = int(now.timestamp() * 10) % 900000
     created = 0
 
-    for idx in range(25):
-        ts = now - timedelta(minutes=25 - idx)
+    for idx in range(48):
+        if idx >= 40:
+            delta = timedelta(minutes=(48 - idx))
+        else:
+            delta = timedelta(hours=random.uniform(0.2, 23.5))
+        ts = now - delta
         payload = {
             "camera_id": CAMERA_ID,
             "track_id": base_track + idx,
@@ -28,7 +32,8 @@ def main() -> int:
             "color": random.choice(COLORS),
             "event_type": "line_cross",
             "direction": random.choice(DIRECTIONS),
-            "confidence": round(random.uniform(0.72, 0.98), 2),
+            "confidence": round(random.uniform(0.74, 0.98), 2),
+            "speed_kmh": round(random.uniform(24.0, 68.0), 1),
             "event_time": ts.isoformat().replace("+00:00", "Z"),
         }
         try:
