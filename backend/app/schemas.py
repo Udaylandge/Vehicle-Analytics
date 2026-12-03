@@ -1,5 +1,7 @@
 """Request validation and canonical vocabulary definitions."""
 
+import base64
+import binascii
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -31,6 +33,20 @@ VALID_VEHICLE_TYPES: tuple[str, ...] = (
 
 VALID_DIRECTIONS: tuple[str, ...] = ("in", "out", "unknown")
 VALID_BUCKETS: tuple[str, ...] = ("minute", "hour", "day")
+VALID_SORT_FIELDS: tuple[str, ...] = (
+    "event_time",
+    "id",
+    "track_id",
+    "vehicle_type",
+    "color",
+    "direction",
+    "confidence",
+    "speed_kmh",
+)
+VALID_ANCHORS: tuple[str, ...] = ("centroid", "bottom_center")
+VALID_RULE_TYPES: tuple[str, ...] = ("high_flow_rate", "feed_stalled", "detector_offline")
+
+MAX_SNAPSHOT_BYTES = 512 * 1024
 
 
 class ValidationError(Exception):
@@ -52,6 +68,9 @@ class EventPayload:
     direction: str
     confidence: float | None
     event_time: datetime
+    snapshot_path: str | None = None
+    snapshot_bytes: bytes | None = None
+    speed_kmh: float | None = None
 
 
 def parse_iso_utc(raw: str, field_name: str = "timestamp") -> datetime:
@@ -72,6 +91,33 @@ def parse_iso_utc(raw: str, field_name: str = "timestamp") -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _parse_float(
+    raw: Any,
+    field_name: str,
+    *,
+    min_val: float | None = None,
+    max_val: float | None = None,
+    errors: dict[str, str],
+) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        errors[field_name] = "Must be a number"
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        errors[field_name] = "Must be a number"
+        return None
+    if min_val is not None and val < min_val:
+        errors[field_name] = f"Must be >= {min_val}"
+        return None
+    if max_val is not None and val > max_val:
+        errors[field_name] = f"Must be <= {max_val}"
+        return None
+    return val
+
+
 def validate_event_payload(data: Any) -> EventPayload:
     if not isinstance(data, dict):
         raise ValidationError("Request body must be a JSON object")
@@ -79,8 +125,8 @@ def validate_event_payload(data: Any) -> EventPayload:
     errors: dict[str, str] = {}
 
     camera_id = str(data.get("camera_id") or "cam_1").strip()
-    if not camera_id or len(camera_id) > 64:
-        errors["camera_id"] = "Must be a non-empty string up to 64 characters"
+    if not camera_id or len(camera_id) > 64 or "/" in camera_id or "\\" in camera_id or ".." in camera_id:
+        errors["camera_id"] = "Must be a safe non-empty string up to 64 characters"
 
     raw_track_id = data.get("track_id")
     track_id: int | None = None
@@ -103,7 +149,6 @@ def validate_event_payload(data: Any) -> EventPayload:
         if vehicle_type not in VALID_VEHICLE_TYPES:
             errors["vehicle_type"] = f"Unsupported value '{vehicle_type}'; expected {', '.join(VALID_VEHICLE_TYPES)}"
 
-    # Accept 'color' (canonical) or 'vehicle_color' (legacy field name)
     raw_color = data.get("color") if "color" in data else data.get("vehicle_color", "other")
     if raw_color is None:
         color = "other"
@@ -128,18 +173,51 @@ def validate_event_payload(data: Any) -> EventPayload:
         if direction not in VALID_DIRECTIONS:
             errors["direction"] = f"Must be one of {', '.join(VALID_DIRECTIONS)}"
 
-    raw_conf = data.get("confidence")
-    confidence: float | None = None
-    if raw_conf is not None:
-        if isinstance(raw_conf, bool):
-            errors["confidence"] = "Must be a float between 0.0 and 1.0"
+    confidence = _parse_float(
+        data.get("confidence"),
+        "confidence",
+        min_val=0.0,
+        max_val=1.0,
+        errors=errors,
+    )
+
+    speed_kmh = _parse_float(
+        data.get("speed_kmh"),
+        "speed_kmh",
+        min_val=0.0,
+        max_val=400.0,
+        errors=errors,
+    )
+
+    snapshot_path: str | None = None
+    raw_snap_path = data.get("snapshot_path")
+    if raw_snap_path is not None:
+        if not isinstance(raw_snap_path, str):
+            errors["snapshot_path"] = "Must be a relative path string"
         else:
+            cleaned = raw_snap_path.strip().lstrip("/")
+            if ".." in cleaned or len(cleaned) > 512:
+                errors["snapshot_path"] = "Invalid snapshot path"
+            elif cleaned:
+                snapshot_path = cleaned
+
+    snapshot_bytes: bytes | None = None
+    raw_b64 = data.get("snapshot_b64")
+    if raw_b64 is not None:
+        if not isinstance(raw_b64, str):
+            errors["snapshot_b64"] = "Must be a base64-encoded JPEG string"
+        elif raw_b64.strip():
+            encoded = raw_b64.strip()
+            if "," in encoded and encoded.startswith("data:"):
+                encoded = encoded.split(",", 1)[1]
             try:
-                confidence = float(raw_conf)
-                if not (0.0 <= confidence <= 1.0):
-                    errors["confidence"] = "Must be between 0.0 and 1.0"
-            except (TypeError, ValueError):
-                errors["confidence"] = "Must be a float between 0.0 and 1.0"
+                decoded = base64.b64decode(encoded, validate=True)
+                if len(decoded) > MAX_SNAPSHOT_BYTES:
+                    errors["snapshot_b64"] = f"Exceeds maximum size ({MAX_SNAPSHOT_BYTES} bytes)"
+                else:
+                    snapshot_bytes = decoded
+            except (binascii.Error, ValueError):
+                errors["snapshot_b64"] = "Invalid base64 encoding"
 
     raw_time = data.get("event_time")
     if raw_time is None:
@@ -167,6 +245,9 @@ def validate_event_payload(data: Any) -> EventPayload:
         direction=direction,
         confidence=confidence,
         event_time=event_time,
+        snapshot_path=snapshot_path,
+        snapshot_bytes=snapshot_bytes,
+        speed_kmh=speed_kmh,
     )
 
 
@@ -186,7 +267,7 @@ def parse_time_filters(args: Any) -> tuple[datetime | None, datetime | None, str
 
 
 def parse_events_query(args: Any) -> dict[str, Any]:
-    """Validate query parameters for GET /api/events."""
+    """Validate query parameters for GET /api/events and /api/events/export."""
     errors: dict[str, str] = {}
 
     try:
@@ -229,6 +310,17 @@ def parse_events_query(args: Any) -> dict[str, Any]:
     else:
         direction = None
 
+    search_raw = args.get("search")
+    search = search_raw.strip() if isinstance(search_raw, str) and search_raw.strip() else None
+
+    sort_by = (args.get("sort_by") or "event_time").strip().lower()
+    if sort_by not in VALID_SORT_FIELDS:
+        errors["sort_by"] = f"Must be one of {', '.join(VALID_SORT_FIELDS)}"
+
+    sort_dir = (args.get("sort_dir") or "desc").strip().lower()
+    if sort_dir not in ("asc", "desc"):
+        errors["sort_dir"] = "Must be 'asc' or 'desc'"
+
     dt_from, dt_to, camera_id = parse_time_filters(args)
 
     if errors:
@@ -240,6 +332,9 @@ def parse_events_query(args: Any) -> dict[str, Any]:
         "color": color,
         "vehicle_type": vehicle_type,
         "direction": direction,
+        "search": search,
+        "sort_by": sort_by,
+        "sort_dir": sort_dir,
         "dt_from": dt_from,
         "dt_to": dt_to,
         "camera_id": camera_id,
@@ -260,4 +355,175 @@ def parse_timeseries_query(args: Any) -> dict[str, Any]:
         "dt_from": dt_from,
         "dt_to": dt_to,
         "camera_id": camera_id,
+    }
+
+
+def validate_camera_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValidationError("Request body must be a JSON object")
+
+    errors: dict[str, str] = {}
+    camera_id = str(data.get("camera_id") or "").strip()
+    if not camera_id or len(camera_id) > 64 or "/" in camera_id or ".." in camera_id:
+        errors["camera_id"] = "Required safe string up to 64 characters"
+
+    name = str(data.get("name") or "").strip()
+    if not name or len(name) > 128:
+        errors["name"] = "Required string up to 128 characters"
+
+    location = str(data.get("location") or "").strip()[:255]
+    rtsp_in = str(data.get("rtsp_input_path") or "vehicle").strip().strip("/") or "vehicle"
+    rtsp_out = str(data.get("rtsp_output_path") or "annotated").strip().strip("/") or "annotated"
+
+    if errors:
+        raise ValidationError("Invalid camera payload", errors)
+
+    return {
+        "camera_id": camera_id,
+        "name": name,
+        "location": location,
+        "rtsp_input_path": rtsp_in,
+        "rtsp_output_path": rtsp_out,
+    }
+
+
+def validate_camera_config_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValidationError("Request body must be a JSON object")
+
+    errors: dict[str, str] = {}
+    line = data.get("line") if isinstance(data.get("line"), dict) else data
+    speed = data.get("speed_calibration") if isinstance(data.get("speed_calibration"), dict) else {}
+
+    x1 = _parse_float(line.get("x1_ratio", 0.0), "x1_ratio", min_val=0.0, max_val=1.0, errors=errors)
+    y1 = _parse_float(line.get("y1_ratio", 0.55), "y1_ratio", min_val=0.0, max_val=1.0, errors=errors)
+    x2 = _parse_float(line.get("x2_ratio", 1.0), "x2_ratio", min_val=0.0, max_val=1.0, errors=errors)
+    y2 = _parse_float(line.get("y2_ratio", 0.55), "y2_ratio", min_val=0.0, max_val=1.0, errors=errors)
+
+    dir_names = data.get("direction_names") if isinstance(data.get("direction_names"), dict) else {}
+    dir_in = str(dir_names.get("in") or line.get("direction_in") or "in").strip()[:32] or "in"
+    dir_out = str(dir_names.get("out") or line.get("direction_out") or "out").strip()[:32] or "out"
+
+    anchor = str(data.get("anchor") or line.get("anchor") or "bottom_center").strip().lower()
+    if anchor not in VALID_ANCHORS:
+        errors["anchor"] = f"Must be one of {', '.join(VALID_ANCHORS)}"
+
+    try:
+        min_track_age = int(data.get("min_track_age", line.get("min_track_age", 4)))
+        if min_track_age < 1 or min_track_age > 120:
+            errors["min_track_age"] = "Must be between 1 and 120"
+    except (TypeError, ValueError):
+        min_track_age = 4
+        errors["min_track_age"] = "Must be an integer"
+
+    try:
+        min_frames_per_side = int(data.get("min_frames_per_side", line.get("min_frames_per_side", 2)))
+        if min_frames_per_side < 1 or min_frames_per_side > 60:
+            errors["min_frames_per_side"] = "Must be between 1 and 60"
+    except (TypeError, ValueError):
+        min_frames_per_side = 2
+        errors["min_frames_per_side"] = "Must be an integer"
+
+    speed_enabled = bool(speed.get("enabled", False))
+    line2_y = _parse_float(
+        speed.get("line2_y_ratio", 0.75),
+        "line2_y_ratio",
+        min_val=0.05,
+        max_val=0.95,
+        errors=errors,
+    )
+    distance_m = _parse_float(
+        speed.get("distance_meters", 15.0),
+        "distance_meters",
+        min_val=0.5,
+        max_val=500.0,
+        errors=errors,
+    )
+
+    if errors:
+        raise ValidationError("Invalid camera configuration", errors)
+
+    return {
+        "line_config": {
+            "x1_ratio": x1,
+            "y1_ratio": y1,
+            "x2_ratio": x2,
+            "y2_ratio": y2,
+            "direction_in": dir_in,
+            "direction_out": dir_out,
+            "anchor": anchor,
+            "min_track_age": min_track_age,
+            "min_frames_per_side": min_frames_per_side,
+        },
+        "speed_calibration": {
+            "enabled": speed_enabled,
+            "line2_y_ratio": line2_y,
+            "distance_meters": distance_m,
+        },
+    }
+
+
+def validate_alert_rule_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValidationError("Request body must be a JSON object")
+
+    errors: dict[str, str] = {}
+    name = str(data.get("name") or "").strip()
+    if not name or len(name) > 128:
+        errors["name"] = "Required string up to 128 characters"
+
+    rule_type = str(data.get("rule_type") or "").strip().lower()
+    if rule_type not in VALID_RULE_TYPES:
+        errors["rule_type"] = f"Must be one of {', '.join(VALID_RULE_TYPES)}"
+
+    threshold = _parse_float(data.get("threshold"), "threshold", min_val=0.1, max_val=100000.0, errors=errors)
+    if threshold is None and "threshold" not in errors:
+        errors["threshold"] = "Required positive number"
+
+    raw_cam = data.get("camera_id")
+    camera_id = raw_cam.strip() if isinstance(raw_cam, str) and raw_cam.strip() else None
+    enabled = bool(data.get("enabled", True))
+
+    if errors:
+        raise ValidationError("Invalid alert rule", errors)
+
+    return {
+        "name": name,
+        "rule_type": rule_type,
+        "threshold": threshold,
+        "camera_id": camera_id,
+        "enabled": enabled,
+    }
+
+
+def validate_heartbeat_payload(data: Any) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ValidationError("Request body must be a JSON object")
+
+    errors: dict[str, str] = {}
+    camera_id = str(data.get("camera_id") or "cam_1").strip()[:64]
+    if not camera_id:
+        errors["camera_id"] = "Required string"
+
+    pipeline_mode = str(data.get("pipeline_mode") or "cv_fallback").strip().lower()[:32]
+    fps = _parse_float(data.get("fps", 0.0), "fps", min_val=0.0, max_val=500.0, errors=errors) or 0.0
+    try:
+        queue_depth = max(0, int(data.get("queue_depth", 0)))
+    except (TypeError, ValueError):
+        queue_depth = 0
+        errors["queue_depth"] = "Must be a non-negative integer"
+
+    status = str(data.get("status") or "running").strip().lower()[:32]
+    extra = data.get("extra") if isinstance(data.get("extra"), dict) else {}
+
+    if errors:
+        raise ValidationError("Invalid heartbeat payload", errors)
+
+    return {
+        "camera_id": camera_id,
+        "pipeline_mode": pipeline_mode,
+        "fps": round(fps, 2),
+        "queue_depth": queue_depth,
+        "status": status,
+        "extra": extra,
     }

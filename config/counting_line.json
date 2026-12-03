@@ -1,0 +1,21 @@
+{
+  "camera_id": "cam_1",
+  "line": {
+    "x1_ratio": 0.0,
+    "y1_ratio": 0.55,
+    "x2_ratio": 1.0,
+    "y2_ratio": 0.55
+  },
+  "direction_names": {
+    "in": "in",
+    "out": "out"
+  },
+  "anchor": "bottom_center",
+  "min_track_age": 4,
+  "min_frames_per_side": 2,
+  "speed_calibration": {
+    "enabled": false,
+    "line2_y_ratio": 0.75,
+    "distance_meters": 15.0
+  }
+}

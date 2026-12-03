@@ -3,6 +3,7 @@
 import json
 import logging
 import sys
+import time
 from typing import Any
 
 from flask import Flask, jsonify
@@ -11,7 +12,7 @@ from werkzeug.exceptions import HTTPException
 
 from .config import Settings
 from .db import DatabasePool
-from .routes import api_bp
+from .routes import api_bp, media_bp
 from .schemas import ValidationError
 from .sse import EventBroker
 
@@ -51,18 +52,24 @@ def create_app(settings: Settings | None = None, db_pool: Any = None) -> Flask:
     cfg = settings or Settings.from_env()
     _configure_logging(cfg.log_level)
 
+    cfg.media_dir.mkdir(parents=True, exist_ok=True)
+
     app = Flask(__name__)
+    origins: Any = "*" if "*" in cfg.cors_origins else (list(cfg.cors_origins) or "*")
     CORS(
         app,
-        resources={r"/api/*": {"origins": list(cfg.cors_origins) or "*"}},
+        resources={r"/api/*": {"origins": origins}, r"/media/*": {"origins": origins}},
         supports_credentials=False,
     )
 
     app.extensions["settings"] = cfg
+    app.extensions["started_at"] = time.monotonic()
     app.extensions["event_broker"] = EventBroker()
+    app.extensions["detector_heartbeats"] = {}
     app.extensions["db_pool"] = db_pool if db_pool is not None else DatabasePool(cfg)
 
     app.register_blueprint(api_bp)
+    app.register_blueprint(media_bp)
 
     @app.errorhandler(ValidationError)
     def handle_validation_error(exc: ValidationError):
