@@ -1,0 +1,19 @@
+# Production TLS reverse proxy for single-GPU-VM deployment.
+# Replace analytics.example.com with your domain and point DNS A record to the VM.
+
+analytics.example.com {
+    encode gzip
+
+    # React dashboard + /api reverse proxy (including SSE)
+    reverse_proxy frontend:80
+
+    # MediaMTX HLS playback over HTTPS
+    handle_path /hls/* {
+        reverse_proxy mediamtx:8888
+    }
+
+    # MediaMTX WebRTC WHEP signaling over HTTPS
+    handle_path /webrtc/* {
+        reverse_proxy mediamtx:8889
+    }
+}

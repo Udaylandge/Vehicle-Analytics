@@ -1,0 +1,145 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: vehicle-postgres
+    environment:
+      POSTGRES_USER: ${DB_USER:-vehicle_admin}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+      POSTGRES_DB: ${DB_NAME:-vehicle_analytics}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-vehicle_admin} -d ${DB_NAME:-vehicle_analytics}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: vehicle-mediamtx
+    ports:
+      - "${RTSP_PORT:-8554}:8554"
+      - "${HLS_PORT:-8888}:8888"
+      - "${WEBRTC_PORT:-8889}:8889"
+      - "8189:8189/udp"
+      - "9997:9997"
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro
+    restart: unless-stopped
+
+  ffmpeg-feeder:
+    image: jrottenberg/ffmpeg:6.1-alpine
+    container_name: vehicle-ffmpeg-feeder
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >
+        ffmpeg -re -stream_loop -1 -i /media/input.mp4
+        -c copy -an -f rtsp -rtsp_transport tcp
+        rtsp://mediamtx:8554/${RTSP_INPUT_PATH:-vehicle}
+    volumes:
+      - ./${VIDEO_SOURCE:-traffic.mp4}:/media/input.mp4:ro
+    depends_on:
+      mediamtx:
+        condition: service_started
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    container_name: vehicle-backend
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-vehicle_analytics}
+      DB_USER: ${DB_USER:-vehicle_admin}
+      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      DB_POOL_MIN: ${DB_POOL_MIN:-2}
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000,http://localhost}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MEDIAMTX_API_URL: http://mediamtx:9997
+      MEDIAMTX_PUBLIC_HOST: ${MEDIAMTX_PUBLIC_HOST:-localhost}
+      RTSP_PORT: ${RTSP_PORT:-8554}
+      RTSP_INPUT_PATH: ${RTSP_INPUT_PATH:-vehicle}
+      RTSP_OUTPUT_PATH: ${RTSP_OUTPUT_PATH:-annotated}
+      WEBRTC_PORT: ${WEBRTC_PORT:-8889}
+      HLS_PORT: ${HLS_PORT:-8888}
+      CAMERA_ID: ${CAMERA_ID:-cam_1}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mediamtx:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ""
+        VITE_MEDIAMTX_WEBRTC_URL: ${VITE_MEDIAMTX_WEBRTC_URL:-http://localhost:8889}
+        VITE_MEDIAMTX_HLS_URL: ${VITE_MEDIAMTX_HLS_URL:-http://localhost:8888}
+        VITE_STREAM_PATH: ${RTSP_OUTPUT_PATH:-annotated}
+    container_name: vehicle-frontend
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  deepstream:
+    build:
+      context: ./deepstream
+    container_name: vehicle-deepstream
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,video,utility
+      RTSP_URL: rtsp://mediamtx:8554/${RTSP_INPUT_PATH:-vehicle}
+      RTSP_OUTPUT_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
+      PUSH_ANNOTATED_RTSP: ${PUSH_ANNOTATED_RTSP:-true}
+      BACKEND_API_URL: http://backend:8000/api/events
+      CAMERA_ID: ${CAMERA_ID:-cam_1}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./deepstream/models:/app/deepstream/models
+    depends_on:
+      backend:
+        condition: service_healthy
+      ffmpeg-feeder:
+        condition: service_started
+    restart: unless-stopped
+
+  cv-fallback:
+    build:
+      context: ./cv_fallback
+    container_name: vehicle-cv-fallback
+    profiles: ["cpu"]
+    environment:
+      RTSP_URL: rtsp://mediamtx:8554/${RTSP_INPUT_PATH:-vehicle}
+      RTSP_OUTPUT_URL: rtsp://mediamtx:8554/${RTSP_OUTPUT_PATH:-annotated}
+      PUSH_ANNOTATED_RTSP: "true"
+      BACKEND_API_URL: http://backend:8000/api/events
+      CAMERA_ID: ${CAMERA_ID:-cam_1}
+      LINE_Y_RATIO: ${LINE_Y_RATIO:-0.55}
+      CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.25}
+      MODEL_PATH: /models/yolov8n.pt
+      CV_DEVICE: cpu
+    volumes:
+      - ./${MODEL_PATH:-yolov8n.pt}:/models/yolov8n.pt:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      ffmpeg-feeder:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pg_data:
